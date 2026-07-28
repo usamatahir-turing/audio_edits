@@ -1,0 +1,7 @@
+.venv/
+.wheels/
+__pycache__/
+*.py[cod]
+models/
+*.wav
+*.json
