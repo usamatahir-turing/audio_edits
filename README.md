@@ -19,12 +19,15 @@ Workspace/
   <conversation>/
     original/
       <channel>.wav
-      <channel>.seglst.json              # speech annotations (shared by all tools)
+      <channel>.seglst.json              # speech annotations (do not edit)
     edited/
       <channel>_non_speech_muted.wav     # from mute_non_speech_regions.py
       <channel>_noise_removed.wav        # optional denoise / other edit
       <channel>_muffled_regions.seglst.json   # you create (muffled intervals)
       <channel>_muffled_free.wav         # from fix_muffled_regions.py
+      <channel>_dropped_regions.seglst.json   # you create (turns to drop)
+      <channel>_dropped.wav              # from drop_segments.py
+      <channel>_kept.seglst.json         # from drop_segments.py (for DNSMOS)
 ```
 
 Common CLI flags across scripts:
@@ -39,9 +42,9 @@ Common CLI flags across scripts:
 
 1. **Score original** with DNSMOS SIG  
 2. **Mute non-speech** (optional) using `original` seglst  
-3. **Mark muffled dips** in `edited/<channel>_muffled_regions.seglst.json`  
-4. **Fix muffled regions** (level from surrounding context)  
-5. **Re-score edited** with DNSMOS (`--source edited`)
+3. **Mark muffled dips** / fix them (optional)  
+4. **Drop irreparable turns** via `_dropped_regions.seglst.json`  
+5. **Re-score edited** with DNSMOS (`--source edited`; uses `_kept.seglst.json` if present)
 
 ```bash
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24
@@ -49,8 +52,10 @@ python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 
 # Create edited/SPK02_muffled_regions.seglst.json with start_time / end_time entries
-
 python fix_muffled_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
+
+# Create edited/SPK02_dropped_regions.seglst.json for bad turns to remove
+python drop_segments.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --source edited
 ```
@@ -61,10 +66,10 @@ python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 -
 
 Prints **DNSMOS SIG** (personalized polyfit, speech-timeline mask, CUDA when available).
 
-- Seglst always from `original/<channel>.seglst.json`
+- Seglst: `edited/<channel>_kept.seglst.json` if present, else `original/<channel>.seglst.json`
 - Scoring window: speech intervals kept, non-speech zeroed (NSV-only rows dropped)
 - `--source edited` prefers, per channel:  
-  `_muffled_free` → `_noise_removed` → `_non_speech_muted` → plain `.wav`
+  `_dropped` → `_muffled_free` → `_noise_removed` → `_non_speech_muted` → plain `.wav`
 
 ```bash
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24
@@ -130,6 +135,39 @@ Useful knobs: `--context-s`, `--max-boost-db`, `--min-boost-db`, `--floor-dbfs`,
 
 ---
 
+## `drop_segments.py`
+
+Drops irreparable turns: mutes those spans in the WAV and writes a filtered seglst for DNSMOS.
+
+- Regions file (required): `edited/<channel>_dropped_regions.seglst.json`
+- Input WAV (`--source auto`): latest edited artifact → `original/`
+- Outputs:
+  - `edited/<channel>_dropped.wav` — audio with dropped spans silenced
+  - `edited/<channel>_kept.seglst.json` — original seglst minus overlapping rows
+
+Leave `original/<channel>.seglst.json` untouched. Any original seglst row that **overlaps** a dropped region is removed from `_kept.seglst.json`.
+
+### Dropped regions seglst format
+
+Only `start_time` and `end_time` are required (seconds; string or number):
+
+```json
+[
+  {"start_time": "45.10", "end_time": "48.20"},
+  {"start_time": 90.0, "end_time": 92.5}
+]
+```
+
+```bash
+python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04
+python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source original
+
+# Then score with the kept seglst automatically:
+python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source edited
+```
+
+---
+
 ## Output filename suffixes
 
 | Edit type | Filename |
@@ -138,6 +176,9 @@ Useful knobs: `--context-s`, `--max-boost-db`, `--min-boost-db`, `--floor-dbfs`,
 | Noise removed | `<channel>_noise_removed.wav` |
 | Muffled regions fixed | `<channel>_muffled_free.wav` |
 | Muffled region labels | `<channel>_muffled_regions.seglst.json` |
+| Dropped turns (audio) | `<channel>_dropped.wav` |
+| Dropped region labels | `<channel>_dropped_regions.seglst.json` |
+| Kept seglst after drops | `<channel>_kept.seglst.json` |
 
 ---
 

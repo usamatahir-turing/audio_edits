@@ -6,10 +6,11 @@ Logic copied from transcription_model_research/audio_quality_pipeline:
   - Polyfit: Microsoft personalized (``dnsmos_local.py -p``)
   - Device: CUDA when available, else CPU
 
-Seglst annotations are always read from ``original/`` (even when scoring
-``edited/`` WAVs). Edited outputs use processing suffixes such as
-``_non_speech_muted`` / ``_noise_removed`` / ``_muffled_free``;
-``--channel SPK02`` resolves those.
+Seglst annotations come from ``original/<channel>.seglst.json``, or from
+``edited/<channel>_kept.seglst.json`` when that file exists (after
+``drop_segments.py``). Edited WAV suffixes such as ``_dropped`` /
+``_muffled_free`` / ``_noise_removed`` / ``_non_speech_muted`` are stripped
+to resolve the channel stem.
 
 Examples
 --------
@@ -40,12 +41,14 @@ DEFAULT_WORKSPACE = Path(__file__).resolve().parent / "Workspace"
 
 # Prefer most-processed edited artifact when resolving a channel
 _EDITED_SUFFIX_PREFERENCE = (
+    "_dropped",
     "_muffled_free",
     "_noise_removed",
     "_non_speech_muted",
     "",
 )
 _KNOWN_EDIT_SUFFIXES = (
+    "_dropped",
     "_muffled_free",
     "_noise_removed",
     "_non_speech_muted",
@@ -408,9 +411,13 @@ def find_wavs(
 
 
 def seglst_path_for_wav(wav_path: Path) -> Path:
-    """Always resolve seglst from the conversation's ``original/`` folder."""
+    """Prefer edited kept seglst (after drops); else original seglst."""
     stem = channel_stem_from_name(wav_path.name)
-    return wav_path.parent.parent / "original" / f"{stem}.seglst.json"
+    conv_dir = wav_path.parent.parent
+    kept = conv_dir / "edited" / f"{stem}_kept.seglst.json"
+    if kept.is_file():
+        return kept
+    return conv_dir / "original" / f"{stem}.seglst.json"
 
 
 def score_wav(wav_path: Path) -> float:
@@ -421,7 +428,7 @@ def score_wav(wav_path: Path) -> float:
             raise ValueError(f"too little speech ({win['speech_s']}s)")
         audio, sr = win["audio"], win["sample_rate"]
     else:
-        raise FileNotFoundError(f"no seglst in original/: {seglst_path.name}")
+        raise FileNotFoundError(f"no seglst for {channel_stem_from_name(wav_path.name)}")
     return float(score_audio(audio, sr, personalized=True)["sig"])
 
 
@@ -449,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         default="original",
         help=(
             "Which subfolder to read WAVs from (default: original). "
-            "Seglst always comes from original/."
+            "Seglst: edited/<channel>_kept.seglst.json if present, else original/."
         ),
     )
     args = parser.parse_args(argv)
