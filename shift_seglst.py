@@ -1,24 +1,24 @@
 """Shift seglst timestamps to match audio that was nudged left/right.
 
-Reads ``original/<channel>.seglst.json`` by default (or an edited seglst if
-``--source edited``), adds ``--shift-ms`` to every ``start_time`` / ``end_time``,
-and writes ``edited/<channel>_shifted.seglst.json``.
+Reads ``original/<channel>.seglst.json`` by default (or ``--seglst PATH``, or
+an edited seglst if ``--source edited``), adds ``--shift`` (seconds) to every
+``start_time`` / ``end_time``, and writes ``edited/<channel>_shifted.seglst.json``.
 
 Sign convention
 ---------------
-  - Positive ``--shift-ms``: move annotations **later** (right), when audio was
+  - Positive ``--shift``: move annotations **later** (right), when audio was
     shifted earlier / to the left relative to the old timeline.
-  - Negative ``--shift-ms``: move annotations **earlier** (left).
+  - Negative ``--shift``: move annotations **earlier** (left).
 
-Segments that fall entirely before 0 s are dropped; starts are clamped to 0.
+Decimals are allowed (e.g. ``0.25`` = 250 ms). Segments that fall entirely
+before 0 s are dropped; starts are clamped to 0.
 
 Examples
 --------
-    # Audio delayed by 250 ms relative to annotations -> shift seglst later
-    python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms 250
-
-    # Audio advanced by 100 ms -> shift seglst earlier
-    python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms -100
+    python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift 0.25
+    python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift -0.1
+    python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift 0.25 \\
+        --seglst Workspace/NV-JA-SS08-CONVO24/edited/SPK02_kept.seglst.json
 """
 
 from __future__ import annotations
@@ -50,10 +50,21 @@ def format_time(value: float, like: Any) -> Any:
         return f"{value:.2f}"
     if isinstance(like, int) and value.is_integer():
         return int(value)
-    return round(value, 6)
+    return float(value)
 
 
-def resolve_input_seglst(conv_dir: Path, stem: str, source: str) -> Path:
+def resolve_input_seglst(
+    conv_dir: Path,
+    stem: str,
+    source: str,
+    seglst: Path | None = None,
+) -> Path:
+    if seglst is not None:
+        path = seglst.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"missing --seglst file: {path}")
+        return path
+
     original = conv_dir / "original" / f"{stem}.seglst.json"
     edited_dir = conv_dir / "edited"
     edited_candidates = [
@@ -85,11 +96,11 @@ def resolve_input_seglst(conv_dir: Path, stem: str, source: str) -> Path:
 
 
 def shift_seglst(
-    rows: list[Any],
+    rows: list[dict[str, Any]],
     shift_s: float,
-) -> tuple[list[dict], int]:
-    """Return (shifted rows, n_dropped)."""
-    out: list[dict] = []
+) -> tuple[list[dict[str, Any]], int]:
+    """Return (shifted rows, number of rows dropped for ending before 0)."""
+    out: list[dict[str, Any]] = []
     n_dropped = 0
     for item in rows:
         if not isinstance(item, dict):
@@ -105,9 +116,6 @@ def shift_seglst(
             continue
         if start < 0:
             start = 0.0
-        if end <= start:
-            n_dropped += 1
-            continue
         new_item = dict(item)
         new_item["start_time"] = format_time(start, start_raw)
         new_item["end_time"] = format_time(end, end_raw)
@@ -119,15 +127,15 @@ def process_channel(
     conv_dir: Path,
     stem: str,
     *,
-    shift_ms: float,
+    shift_s: float,
     source: str,
+    seglst: Path | None,
 ) -> Path:
-    in_path = resolve_input_seglst(conv_dir, stem, source)
+    in_path = resolve_input_seglst(conv_dir, stem, source, seglst=seglst)
     rows = json.loads(in_path.read_text(encoding="utf-8-sig"))
     if not isinstance(rows, list):
         raise ValueError(f"{in_path}: expected JSON array")
 
-    shift_s = shift_ms / 1000.0
     shifted, n_dropped = shift_seglst(rows, shift_s)
 
     out_path = conv_dir / "edited" / f"{stem}{OUTPUT_SUFFIX}"
@@ -137,9 +145,9 @@ def process_channel(
         encoding="utf-8",
     )
 
-    direction = "later (+)" if shift_ms >= 0 else "earlier (-)"
+    direction = "later (+)" if shift_s >= 0 else "earlier (-)"
     print(
-        f"{conv_dir.name}/{stem}: shift {shift_ms:+.3f} ms ({direction}), "
+        f"{conv_dir.name}/{stem}: shift {shift_s:+.6g} s ({direction}), "
         f"{len(rows)} -> {len(shifted)} rows "
         f"({n_dropped} dropped) src={in_path.name} -> {out_path.name}"
     )
@@ -151,6 +159,7 @@ def find_channels(
     conversation: str | None,
     channel: str | None,
     source: str,
+    seglst: Path | None,
 ) -> list[tuple[Path, str]]:
     if conversation:
         conv_dirs = [workspace / conversation]
@@ -170,7 +179,7 @@ def find_channels(
                     stem = stem[: -len(suffix)]
                     break
             try:
-                resolve_input_seglst(conv_dir, stem, source)
+                resolve_input_seglst(conv_dir, stem, source, seglst=seglst)
             except FileNotFoundError as exc:
                 print(f"WARN: {exc}", file=sys.stderr)
                 continue
@@ -199,16 +208,22 @@ def main(argv: list[str] | None = None) -> int:
         help="One channel (e.g. SPK02). Default: all original/*.seglst.json",
     )
     parser.add_argument(
-        "--shift-ms",
+        "--shift",
         type=float,
         required=True,
-        help="Milliseconds to add to all times (+ = later/right, - = earlier/left)",
+        help="Seconds to add to all times; decimals ok (+ = later/right, - = earlier/left)",
     )
     parser.add_argument(
         "--source",
         choices=("original", "edited", "auto"),
         default="original",
-        help="Which seglst to read (default: original)",
+        help="Which seglst to read when --seglst is not set (default: original)",
+    )
+    parser.add_argument(
+        "--seglst",
+        type=Path,
+        default=None,
+        help="Explicit input seglst path (overrides --source)",
     )
     args = parser.parse_args(argv)
 
@@ -217,9 +232,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: workspace not found: {workspace}", file=sys.stderr)
         return 1
 
-    jobs = find_channels(workspace, args.conversation, args.channel, args.source)
+    seglst = args.seglst.resolve() if args.seglst is not None else None
+    jobs = find_channels(
+        workspace, args.conversation, args.channel, args.source, seglst
+    )
     if not jobs:
         print("ERROR: no seglst files found", file=sys.stderr)
+        return 1
+
+    if seglst is not None and len(jobs) > 1:
+        print(
+            "ERROR: --seglst requires a single channel "
+            "(pass --conversation and --channel)",
+            file=sys.stderr,
+        )
         return 1
 
     n_ok = 0
@@ -228,8 +254,9 @@ def main(argv: list[str] | None = None) -> int:
             process_channel(
                 conv_dir,
                 stem,
-                shift_ms=args.shift_ms,
+                shift_s=args.shift,
                 source=args.source,
+                seglst=seglst,
             )
             n_ok += 1
         except Exception as exc:  # noqa: BLE001

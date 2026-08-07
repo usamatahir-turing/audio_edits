@@ -457,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         default="original",
         help=(
             "Which subfolder to read WAVs from (default: original). "
-            "Seglst: edited/<channel>_kept.seglst.json if present, else original/."
+            "Seglst: edited/*_kept, else edited/*_shifted, else original/."
         ),
     )
     args = parser.parse_args(argv)

@@ -147,7 +147,10 @@ Drops irreparable turns: mutes those spans in the WAV and writes a filtered segl
   - `edited/<channel>_dropped.wav` — audio with dropped spans silenced
   - `edited/<channel>_kept.seglst.json` — original seglst minus overlapping rows
 
-Leave `original/<channel>.seglst.json` untouched. Any original seglst row that **overlaps** a dropped region is removed from `_kept.seglst.json`.
+Leave `original/<channel>.seglst.json` untouched. Base seglst for `_kept` is
+`edited/<channel>_shifted.seglst.json` if present, else original (override with
+`--seglst`). Any base seglst row that **overlaps** a dropped region is removed
+from `_kept.seglst.json`.
 
 ### Dropped regions seglst format
 
@@ -163,6 +166,8 @@ Only `start_time` and `end_time` are required (seconds; string or number):
 ```bash
 python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04
 python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source original
+python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
+  --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
 
 # Then score with the kept seglst automatically:
 python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source edited
@@ -174,19 +179,36 @@ python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 -
 
 Shifts all seglst timestamps when a 3P edit nudges audio left/right.
 
-- Input (default): `original/<channel>.seglst.json`
-- Required: `--shift-ms` (milliseconds; **+** = later/right, **-** = earlier/left)
+- Input (default): `original/<channel>.seglst.json` (override with `--seglst PATH`)
+- Required: `--shift` (seconds, decimals allowed; **+** = later/right, **-** = earlier/left)
 - Output: `edited/<channel>_shifted.seglst.json`
 
 ```bash
-# Audio was shifted earlier by 250 ms relative to annotations -> move seglst later
-python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms 250
+python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift 0.25
 
-# Audio was delayed by 100 ms -> move seglst earlier
-python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms -100
+# Audio was delayed by 0.1 s -> move seglst earlier
+python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift -0.1
+
+# Explicit input path (e.g. shift an already-kept seglst)
+python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift 0.25 \
+  --seglst Workspace/NV-JA-SS08-CONVO24/edited/SPK02_kept.seglst.json
 ```
 
 DNSMOS will use `_shifted.seglst.json` automatically when `_kept.seglst.json` is absent.
+
+### Shift then drop (aligned timelines)
+
+1. Shift annotations to match the nudged audio:
+   ```bash
+   python shift_seglst.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --shift 0.25
+   ```
+2. Put drop times in the **shifted** timeline in `edited/SPK04_dropped_regions.seglst.json`.
+3. Drop using that shifted seglst as the base for `_kept`:
+   ```bash
+   python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
+     --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
+   ```
+   (If `_shifted.seglst.json` exists, drop uses it automatically even without `--seglst`.)
 
 ---
 

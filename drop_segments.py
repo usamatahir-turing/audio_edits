@@ -14,8 +14,9 @@ Each entry only needs ``start_time`` and ``end_time`` (seconds), e.g.::
 Extra fields (``words``, ``speaker``, …) are ignored if present.
 
 For each interval, zeros that span in the WAV. Also builds a filtered seglst
-from ``original/<channel>.seglst.json`` by removing any row that overlaps a
-dropped region (so DNSMOS can score with the same speech set).
+by removing any row that overlaps a dropped region. Base seglst defaults to
+``edited/<channel>_shifted.seglst.json`` if present, else
+``original/<channel>.seglst.json``. Override with ``--seglst PATH``.
 
 ``original/`` is never modified.
 
@@ -24,15 +25,11 @@ Outputs
     edited/<channel>_dropped.wav
     edited/<channel>_kept.seglst.json
 
-WAV source (``--source``):
-  - ``auto`` (default): prefer ``_muffled_free``, ``_noise_removed``,
-    ``_non_speech_muted``, plain ``edited/<channel>.wav``, then ``original/``
-  - ``edited`` / ``original``: force that side (edited still prefers suffixes)
-
 Examples
 --------
     python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04
-    python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source original
+    python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \\
+        --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
 """
 
 from __future__ import annotations
@@ -189,6 +186,29 @@ def dropped_regions_path(conv_dir: Path, stem: str) -> Path:
     return conv_dir / "edited" / f"{stem}{DROPPED_REGIONS_SUFFIX}"
 
 
+def resolve_base_seglst(
+    conv_dir: Path,
+    stem: str,
+    seglst: Path | None,
+) -> Path:
+    """Seglst used to build _kept (after subtracting dropped regions)."""
+    if seglst is not None:
+        path = seglst.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"missing --seglst file: {path}")
+        return path
+
+    edited = conv_dir / "edited" / f"{stem}_shifted.seglst.json"
+    if edited.is_file():
+        return edited
+    original = conv_dir / "original" / f"{stem}.seglst.json"
+    if original.is_file():
+        return original
+    raise FileNotFoundError(
+        f"no base seglst for {stem} (tried edited/*_shifted and original/)"
+    )
+
+
 def resolve_wav(conv_dir: Path, stem: str, source: str | None) -> Path:
     edited_dir = conv_dir / "edited"
     original = conv_dir / "original" / f"{stem}.wav"
@@ -222,15 +242,13 @@ def process_channel(
     *,
     source: str | None,
     edge_fade_ms: float,
+    seglst: Path | None,
 ) -> tuple[Path, Path]:
     regions_path = dropped_regions_path(conv_dir, stem)
     if not regions_path.is_file():
         raise FileNotFoundError(f"missing dropped regions: {regions_path}")
 
-    original_seglst = conv_dir / "original" / f"{stem}.seglst.json"
-    if not original_seglst.is_file():
-        raise FileNotFoundError(f"missing {original_seglst}")
-
+    base_seglst = resolve_base_seglst(conv_dir, stem, seglst)
     dropped = load_regions(regions_path)
     wav_path = resolve_wav(conv_dir, stem, source)
     audio, sr = load_mono_wav(wav_path)
@@ -241,18 +259,19 @@ def process_channel(
     out_seglst = edited_dir / f"{stem}{OUTPUT_SEGLST_SUFFIX}"
     write_wav(out_wav, muted, sr)
 
-    kept = build_kept_seglst(original_seglst, dropped)
+    kept = build_kept_seglst(base_seglst, dropped)
     out_seglst.parent.mkdir(parents=True, exist_ok=True)
     out_seglst.write_text(
         json.dumps(kept, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
-    original_n = len(json.loads(original_seglst.read_text(encoding="utf-8-sig")))
+    base_n = len(json.loads(base_seglst.read_text(encoding="utf-8-sig")))
     print(
         f"{conv_dir.name}/{stem}: muted {len(dropped)} region(s), "
-        f"seglst {original_n} -> {len(kept)} kept "
-        f"(src={wav_path.name}) -> {out_wav.name}, {out_seglst.name}"
+        f"seglst {base_n} -> {len(kept)} kept "
+        f"(wav={wav_path.name}, seglst={base_seglst.name}) "
+        f"-> {out_wav.name}, {out_seglst.name}"
     )
     return out_wav, out_seglst
 
@@ -313,6 +332,15 @@ def main(argv: list[str] | None = None) -> int:
         help="WAV to read (default: auto = latest edited artifact, else original)",
     )
     parser.add_argument(
+        "--seglst",
+        type=Path,
+        default=None,
+        help=(
+            "Base seglst for building _kept (default: edited/*_shifted.seglst.json "
+            "if present, else original/*.seglst.json)"
+        ),
+    )
+    parser.add_argument(
         "--edge-fade-ms",
         type=float,
         default=DEFAULT_EDGE_FADE_MS,
@@ -326,11 +354,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     source = None if args.source == "auto" else args.source
+    seglst = args.seglst.resolve() if args.seglst is not None else None
     jobs = find_jobs(workspace, args.conversation, args.channel)
     if not jobs:
         print(
             "ERROR: no dropped region files found "
             f"(expected edited/*{DROPPED_REGIONS_SUFFIX})",
+            file=sys.stderr,
+        )
+        return 1
+
+    if seglst is not None and len(jobs) > 1:
+        print(
+            "ERROR: --seglst requires a single channel "
+            "(pass --conversation and --channel)",
             file=sys.stderr,
         )
         return 1
@@ -343,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
                 stem,
                 source=source,
                 edge_fade_ms=args.edge_fade_ms,
+                seglst=seglst,
             )
             n_ok += 1
         except Exception as exc:  # noqa: BLE001
