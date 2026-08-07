@@ -28,6 +28,7 @@ Workspace/
       <channel>_dropped_regions.seglst.json   # you create (turns to drop)
       <channel>_dropped.wav              # from drop_segments.py
       <channel>_kept.seglst.json         # from drop_segments.py (for DNSMOS)
+      <channel>_shifted.seglst.json      # from shift_seglst.py
 ```
 
 Common CLI flags across scripts:
@@ -66,7 +67,8 @@ python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 -
 
 Prints **DNSMOS SIG** (personalized polyfit, speech-timeline mask, CUDA when available).
 
-- Seglst: `edited/<channel>_kept.seglst.json` if present, else `original/<channel>.seglst.json`
+- Seglst: `edited/<channel>_kept.seglst.json` if present, else
+  `edited/<channel>_shifted.seglst.json`, else `original/<channel>.seglst.json`
 - Scoring window: speech intervals kept, non-speech zeroed (NSV-only rows dropped)
 - `--source edited` prefers, per channel:  
   `_dropped` → `_muffled_free` → `_noise_removed` → `_non_speech_muted` → plain `.wav`
@@ -168,6 +170,26 @@ python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 -
 
 ---
 
+## `shift_seglst.py`
+
+Shifts all seglst timestamps when a 3P edit nudges audio left/right.
+
+- Input (default): `original/<channel>.seglst.json`
+- Required: `--shift-ms` (milliseconds; **+** = later/right, **-** = earlier/left)
+- Output: `edited/<channel>_shifted.seglst.json`
+
+```bash
+# Audio was shifted earlier by 250 ms relative to annotations -> move seglst later
+python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms 250
+
+# Audio was delayed by 100 ms -> move seglst earlier
+python shift_seglst.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --shift-ms -100
+```
+
+DNSMOS will use `_shifted.seglst.json` automatically when `_kept.seglst.json` is absent.
+
+---
+
 ## Output filename suffixes
 
 | Edit type | Filename |
@@ -179,6 +201,7 @@ python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 -
 | Dropped turns (audio) | `<channel>_dropped.wav` |
 | Dropped region labels | `<channel>_dropped_regions.seglst.json` |
 | Kept seglst after drops | `<channel>_kept.seglst.json` |
+| Shifted seglst | `<channel>_shifted.seglst.json` |
 
 ---
 

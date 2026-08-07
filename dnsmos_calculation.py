@@ -411,12 +411,13 @@ def find_wavs(
 
 
 def seglst_path_for_wav(wav_path: Path) -> Path:
-    """Prefer edited kept seglst (after drops); else original seglst."""
+    """Prefer edited kept/shifted seglst; else original seglst."""
     stem = channel_stem_from_name(wav_path.name)
     conv_dir = wav_path.parent.parent
-    kept = conv_dir / "edited" / f"{stem}_kept.seglst.json"
-    if kept.is_file():
-        return kept
+    for name in (f"{stem}_kept.seglst.json", f"{stem}_shifted.seglst.json"):
+        candidate = conv_dir / "edited" / name
+        if candidate.is_file():
+            return candidate
     return conv_dir / "original" / f"{stem}.seglst.json"
 
 
