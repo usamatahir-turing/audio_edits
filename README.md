@@ -92,13 +92,18 @@ NV-JA-SS08-CONVO24\original\SPK02.wav  SIG=2.767701
 
 Zeros audio **outside** seglst intervals (optional edge fade; default `--fade-ms 0`).
 
-- Input: `original/<channel>.wav` + `original/<channel>.seglst.json`
+- Input WAV: `original/<channel>.wav`
+- Seglst (default): `original/<channel>.seglst.json` (override with `--seglst PATH`)
 - Output: `edited/<channel>_non_speech_muted.wav`
 
 ```bash
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --fade-ms 10
+
+# Use a shifted / kept seglst
+python mute_non_speech_regions.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
+  --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
 ```
 
 ---
