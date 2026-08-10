@@ -1,9 +1,9 @@
 """Mute regions outside seglst annotations; write gated WAVs to edited/.
 
-Reads ``Workspace/<conversation>/original/<channel>.wav`` plus matching
-``original/<channel>.seglst.json`` by default (override with ``--seglst PATH``),
-keeps audio only inside annotated segments (with a short edge fade), and zeros
-everything else.
+Reads ``Workspace/<conversation>/original/<channel>.wav`` by default (override
+with ``--wav PATH``), plus matching ``original/<channel>.seglst.json`` (override
+with ``--seglst PATH``). Keeps audio only inside annotated segments (with a
+short edge fade) and zeros everything else.
 
 Output: ``Workspace/<conversation>/edited/<channel>_non_speech_muted.wav``
 
@@ -13,6 +13,7 @@ Examples
     python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24
     python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
     python mute_non_speech_regions.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \\
+        --wav Workspace/NV-AR-SS10-CONVO25/edited/SPK04_muffled_free.wav \\
         --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
 """
 
@@ -31,12 +32,27 @@ DEFAULT_WORKSPACE = Path(__file__).resolve().parent / "Workspace"
 DEFAULT_FADE_MS = 0.0
 SEGLST_SUFFIX = ".seglst.json"
 OUTPUT_SUFFIX = "_non_speech_muted"
+_KNOWN_EDIT_SUFFIXES = (
+    "_dropped",
+    "_muffled_free",
+    "_noise_removed",
+    "_non_speech_muted",
+)
 
 
 def parse_time(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)
     return float(str(value).strip())
+
+
+def channel_stem_from_name(name: str) -> str:
+    """SPK04_muffled_free.wav / SPK04.wav -> SPK04."""
+    stem = Path(name).stem
+    for suffix in _KNOWN_EDIT_SUFFIXES:
+        if stem.endswith(suffix):
+            return stem[: -len(suffix)]
+    return stem
 
 
 def load_segments(seglst_path: Path) -> list[tuple[float, float]]:
@@ -130,11 +146,26 @@ def write_wav(path: Path, sr: int, audio: np.ndarray) -> None:
         wavfile.write(path, sr, audio)
 
 
+def conversation_dir_for_wav(wav_path: Path) -> Path:
+    if wav_path.parent.name in ("original", "edited"):
+        return wav_path.parent.parent
+    raise ValueError(
+        f"WAV must live under <conversation>/original/ or <conversation>/edited/: {wav_path}"
+    )
+
+
 def find_wavs(
     workspace: Path,
     conversation: str | None,
     channel: str | None,
+    wav: Path | None,
 ) -> list[Path]:
+    if wav is not None:
+        path = wav.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"missing --wav file: {path}")
+        return [path]
+
     if conversation:
         conv_dirs = [workspace / conversation]
     else:
@@ -152,7 +183,7 @@ def find_wavs(
             continue
 
         if channel:
-            stem = Path(channel).stem
+            stem = channel_stem_from_name(channel)
             candidates = [input_dir / f"{stem}.wav", input_dir / channel]
             matched = next((p for p in candidates if p.is_file()), None)
             if matched is None:
@@ -168,41 +199,53 @@ def find_wavs(
     return wavs
 
 
-def resolve_seglst(wav_path: Path, seglst: Path | None) -> Path:
+def resolve_seglst(
+    wav_path: Path,
+    stem: str,
+    seglst: Path | None,
+) -> Path:
     if seglst is not None:
         path = seglst.resolve()
         if not path.is_file():
             raise FileNotFoundError(f"missing --seglst file: {path}")
         return path
 
-    path = wav_path.with_name(f"{wav_path.stem}{SEGLST_SUFFIX}")
-    if not path.is_file():
-        raise FileNotFoundError(f"no seglst: {path.name}")
-    return path
+    # Prefer seglst next to the WAV when it is the plain channel name
+    sibling = wav_path.with_name(f"{stem}{SEGLST_SUFFIX}")
+    if sibling.is_file():
+        return sibling
+
+    conv_dir = conversation_dir_for_wav(wav_path)
+    original = conv_dir / "original" / f"{stem}{SEGLST_SUFFIX}"
+    if original.is_file():
+        return original
+
+    raise FileNotFoundError(f"no seglst for {stem} (tried {sibling.name}, {original})")
 
 
 def process_wav(
     wav_path: Path,
     fade_ms: float,
+    *,
+    stem: str | None = None,
     seglst: Path | None = None,
 ) -> Path:
-    seglst_path = resolve_seglst(wav_path, seglst)
+    channel_stem = stem or channel_stem_from_name(wav_path.name)
+    conv_dir = conversation_dir_for_wav(wav_path)
+    seglst_path = resolve_seglst(wav_path, channel_stem, seglst)
     segments = load_segments(seglst_path)
     sr, audio = load_mono_wav(wav_path)
     mask = build_mask(len(audio), sr, segments, fade_ms)
     processed = apply_mask(audio, mask)
 
-    # original/SPK02.wav -> edited/SPK02_non_speech_muted.wav
-    output_path = (
-        wav_path.parent.parent / "edited" / f"{wav_path.stem}{OUTPUT_SUFFIX}.wav"
-    )
+    output_path = conv_dir / "edited" / f"{channel_stem}{OUTPUT_SUFFIX}.wav"
     write_wav(output_path, sr, processed)
 
     kept_seconds = float(mask.sum()) / sr
     total_seconds = len(audio) / sr
     kept_pct = 100.0 * kept_seconds / total_seconds if total_seconds else 0.0
     print(
-        f"{wav_path.parent.parent.name}/{wav_path.name}: "
+        f"{conv_dir.name}/{wav_path.name}: "
         f"{len(segments)} segment(s), "
         f"kept {kept_seconds:.1f}s / {total_seconds:.1f}s ({kept_pct:.1f}%) "
         f"seglst={seglst_path.name} -> {output_path.name}"
@@ -229,6 +272,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Process only this channel / wav (e.g. SPK02 or SPK02.wav)",
     )
     parser.add_argument(
+        "--wav",
+        type=Path,
+        default=None,
+        help=(
+            "Explicit input WAV path (overrides original/<channel>.wav). "
+            "Requires a single file."
+        ),
+    )
+    parser.add_argument(
         "--seglst",
         type=Path,
         default=None,
@@ -250,27 +302,44 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: workspace not found: {workspace}", file=sys.stderr)
         return 1
 
+    wav = args.wav.resolve() if args.wav is not None else None
     seglst = args.seglst.resolve() if args.seglst is not None else None
-    wavs = find_wavs(workspace, args.conversation, args.channel)
+
+    try:
+        wavs = find_wavs(workspace, args.conversation, args.channel, wav)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
     if not wavs:
         print("ERROR: no wav files found", file=sys.stderr)
         return 1
 
-    if seglst is not None and len(wavs) > 1:
+    if (wav is not None or seglst is not None) and len(wavs) > 1:
         print(
-            "ERROR: --seglst requires a single channel "
-            "(pass --conversation and --channel)",
+            "ERROR: --wav/--seglst requires a single channel "
+            "(pass --conversation and --channel, or --wav)",
             file=sys.stderr,
         )
         return 1
 
+    stem = channel_stem_from_name(args.channel) if args.channel else None
+
     n_ok = 0
     for wav_path in wavs:
         try:
-            process_wav(wav_path, args.fade_ms, seglst=seglst)
+            process_wav(
+                wav_path,
+                args.fade_ms,
+                stem=stem or channel_stem_from_name(wav_path.name),
+                seglst=seglst,
+            )
             n_ok += 1
         except Exception as exc:  # noqa: BLE001
-            rel = wav_path.relative_to(workspace)
+            try:
+                rel = wav_path.relative_to(workspace)
+            except ValueError:
+                rel = wav_path
             print(f"{rel}  ERROR: {exc}", file=sys.stderr)
 
     if n_ok == 0:

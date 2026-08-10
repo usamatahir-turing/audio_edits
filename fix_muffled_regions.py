@@ -8,11 +8,12 @@ For each interval, estimates a target level from audio just before/after the
 region, then applies a clamped boost inside the interval (with short edge
 fades). Non-muffled audio is left unchanged.
 
-WAV source (``--source``):
+WAV source (``--source``), or explicit ``--wav PATH``:
   - ``auto`` (default): prefer ``edited/<channel>_non_speech_muted.wav``,
     then ``edited/<channel>.wav``, then ``original/<channel>.wav``
   - ``edited`` / ``original``: force that folder (edited still prefers
     ``_non_speech_muted`` when present)
+  - ``--wav``: use that file (overrides ``--source``)
 
 Output: ``edited/<channel>_muffled_free.wav``
 
@@ -20,6 +21,8 @@ Examples
 --------
     python fix_muffled_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
     python fix_muffled_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --source original
+    python fix_muffled_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 \\
+        --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_noise_removed.wav
 """
 
 from __future__ import annotations
@@ -232,6 +235,7 @@ def process_channel(
     stem: str,
     *,
     source: str | None,
+    wav: Path | None,
     context_s: float,
     max_boost_db: float,
     min_boost_db: float,
@@ -244,7 +248,12 @@ def process_channel(
     if not regions_path.is_file():
         raise FileNotFoundError(f"missing muffled regions: {regions_path}")
 
-    wav_path = resolve_wav(conv_dir, stem, source)
+    if wav is not None:
+        wav_path = wav.resolve()
+        if not wav_path.is_file():
+            raise FileNotFoundError(f"missing --wav file: {wav_path}")
+    else:
+        wav_path = resolve_wav(conv_dir, stem, source)
     regions = load_muffled_regions(regions_path)
     audio, sr = load_mono_wav(wav_path)
     out = audio.copy()
@@ -351,7 +360,13 @@ def main(argv: list[str] | None = None) -> int:
         "--source",
         choices=("original", "edited", "auto"),
         default="auto",
-        help="WAV to read (default: auto = edited *_non_speech_muted, else edited plain, else original)",
+        help="WAV to read when --wav is not set (default: auto = edited *_non_speech_muted, else edited plain, else original)",
+    )
+    parser.add_argument(
+        "--wav",
+        type=Path,
+        default=None,
+        help="Explicit input WAV path (overrides --source). Requires a single channel.",
     )
     parser.add_argument(
         "--context-s",
@@ -378,11 +393,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     source = None if args.source == "auto" else args.source
+    wav = args.wav.resolve() if args.wav is not None else None
     jobs = find_jobs(workspace, args.conversation, args.channel)
     if not jobs:
         print(
             "ERROR: no muffled region files found "
             f"(expected edited/*{MUFFLED_SUFFIX})",
+            file=sys.stderr,
+        )
+        return 1
+
+    if wav is not None and len(jobs) > 1:
+        print(
+            "ERROR: --wav requires a single channel "
+            "(pass --conversation and --channel)",
             file=sys.stderr,
         )
         return 1
@@ -394,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
                 conv_dir,
                 stem,
                 source=source,
+                wav=wav,
                 context_s=args.context_s,
                 max_boost_db=args.max_boost_db,
                 min_boost_db=args.min_boost_db,

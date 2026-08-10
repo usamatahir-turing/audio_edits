@@ -30,6 +30,8 @@ Examples
     python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04
     python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \\
         --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
+    python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \\
+        --wav Workspace/NV-AR-SS10-CONVO25/edited/SPK04_muffled_free.wav
 """
 
 from __future__ import annotations
@@ -243,6 +245,7 @@ def process_channel(
     source: str | None,
     edge_fade_ms: float,
     seglst: Path | None,
+    wav: Path | None,
 ) -> tuple[Path, Path]:
     regions_path = dropped_regions_path(conv_dir, stem)
     if not regions_path.is_file():
@@ -250,7 +253,12 @@ def process_channel(
 
     base_seglst = resolve_base_seglst(conv_dir, stem, seglst)
     dropped = load_regions(regions_path)
-    wav_path = resolve_wav(conv_dir, stem, source)
+    if wav is not None:
+        wav_path = wav.resolve()
+        if not wav_path.is_file():
+            raise FileNotFoundError(f"missing --wav file: {wav_path}")
+    else:
+        wav_path = resolve_wav(conv_dir, stem, source)
     audio, sr = load_mono_wav(wav_path)
     muted = mute_regions(audio, sr, dropped, edge_fade_ms)
 
@@ -329,7 +337,13 @@ def main(argv: list[str] | None = None) -> int:
         "--source",
         choices=("original", "edited", "auto"),
         default="auto",
-        help="WAV to read (default: auto = latest edited artifact, else original)",
+        help="WAV to read when --wav is not set (default: auto = latest edited artifact, else original)",
+    )
+    parser.add_argument(
+        "--wav",
+        type=Path,
+        default=None,
+        help="Explicit input WAV path (overrides --source). Requires a single channel.",
     )
     parser.add_argument(
         "--seglst",
@@ -354,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     source = None if args.source == "auto" else args.source
+    wav = args.wav.resolve() if args.wav is not None else None
     seglst = args.seglst.resolve() if args.seglst is not None else None
     jobs = find_jobs(workspace, args.conversation, args.channel)
     if not jobs:
@@ -364,9 +379,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    if seglst is not None and len(jobs) > 1:
+    if (wav is not None or seglst is not None) and len(jobs) > 1:
         print(
-            "ERROR: --seglst requires a single channel "
+            "ERROR: --wav/--seglst requires a single channel "
             "(pass --conversation and --channel)",
             file=sys.stderr,
         )
@@ -381,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
                 source=source,
                 edge_fade_ms=args.edge_fade_ms,
                 seglst=seglst,
+                wav=wav,
             )
             n_ok += 1
         except Exception as exc:  # noqa: BLE001

@@ -19,6 +19,7 @@ Examples
     python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
     python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --source edited
     python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --source edited
+    python dnsmos_calculation.py --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav
 """
 
 from __future__ import annotations
@@ -370,7 +371,14 @@ def find_wavs(
     conversation: str | None,
     channel: str | None,
     source: str,
+    wav: Path | None = None,
 ) -> list[Path]:
+    if wav is not None:
+        path = wav.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"missing --wav file: {path}")
+        return [path]
+
     if conversation:
         conv_dirs = [workspace / conversation]
     else:
@@ -456,9 +464,15 @@ def main(argv: list[str] | None = None) -> int:
         choices=("original", "edited"),
         default="original",
         help=(
-            "Which subfolder to read WAVs from (default: original). "
+            "Which subfolder to read WAVs from when --wav is not set (default: original). "
             "Seglst: edited/*_kept, else edited/*_shifted, else original/."
         ),
+    )
+    parser.add_argument(
+        "--wav",
+        type=Path,
+        default=None,
+        help="Explicit WAV path to score (overrides --source/--conversation/--channel)",
     )
     args = parser.parse_args(argv)
 
@@ -467,7 +481,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: workspace not found: {workspace}", file=sys.stderr)
         return 1
 
-    wavs = find_wavs(workspace, args.conversation, args.channel, args.source)
+    wav = args.wav.resolve() if args.wav is not None else None
+    try:
+        wavs = find_wavs(
+            workspace, args.conversation, args.channel, args.source, wav=wav
+        )
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if not wavs:
         print("ERROR: no wav files found", file=sys.stderr)
         return 1
@@ -476,7 +497,10 @@ def main(argv: list[str] | None = None) -> int:
     get_session()
 
     for wav_path in wavs:
-        rel = wav_path.relative_to(workspace)
+        try:
+            rel = wav_path.relative_to(workspace)
+        except ValueError:
+            rel = wav_path
         try:
             sig = score_wav(wav_path)
         except Exception as exc:  # noqa: BLE001

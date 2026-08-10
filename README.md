@@ -38,6 +38,8 @@ Common CLI flags across scripts:
 | `--workspace` | Root of conversations (default: `./Workspace`) |
 | `--conversation` | One conversation folder name |
 | `--channel` | One channel, e.g. `SPK02` |
+| `--wav` | Explicit input WAV path (mute / fix / drop / DNSMOS) |
+| `--seglst` | Explicit seglst path (mute / shift / drop) |
 
 ## Typical workflow
 
@@ -77,6 +79,7 @@ Prints **DNSMOS SIG** (personalized polyfit, speech-timeline mask, CUDA when ava
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --source edited
+python dnsmos_calculation.py --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav
 ```
 
 Example output:
@@ -92,7 +95,7 @@ NV-JA-SS08-CONVO24\original\SPK02.wav  SIG=2.767701
 
 Zeros audio **outside** seglst intervals (optional edge fade; default `--fade-ms 0`).
 
-- Input WAV: `original/<channel>.wav`
+- Input WAV (default): `original/<channel>.wav` (override with `--wav PATH`)
 - Seglst (default): `original/<channel>.seglst.json` (override with `--seglst PATH`)
 - Output: `edited/<channel>_non_speech_muted.wav`
 
@@ -101,8 +104,9 @@ python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 python mute_non_speech_regions.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --fade-ms 10
 
-# Use a shifted / kept seglst
+# Mute a muffled-free WAV using a shifted seglst
 python mute_non_speech_regions.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
+  --wav Workspace/NV-AR-SS10-CONVO25/edited/SPK04_muffled_free.wav \
   --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
 ```
 
@@ -115,6 +119,7 @@ Fixes **sudden quiet / muffled dips** you annotate. For each region, measures le
 - Regions file (required): `edited/<channel>_muffled_regions.seglst.json`
 - Input WAV (`--source auto` default):  
   `edited/<channel>_non_speech_muted.wav` → `edited/<channel>.wav` → `original/<channel>.wav`
+  (override with `--wav PATH`)
 - Output: `edited/<channel>_muffled_free.wav`
 
 ### Muffled regions seglst format
@@ -147,7 +152,7 @@ Useful knobs: `--context-s`, `--max-boost-db`, `--min-boost-db`, `--floor-dbfs`,
 Drops irreparable turns: mutes those spans in the WAV and writes a filtered seglst for DNSMOS.
 
 - Regions file (required): `edited/<channel>_dropped_regions.seglst.json`
-- Input WAV (`--source auto`): latest edited artifact → `original/`
+- Input WAV (`--source auto`): latest edited artifact → `original/` (override with `--wav PATH`)
 - Outputs:
   - `edited/<channel>_dropped.wav` — audio with dropped spans silenced
   - `edited/<channel>_kept.seglst.json` — original seglst minus overlapping rows
@@ -173,6 +178,8 @@ python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04
 python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source original
 python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
   --seglst Workspace/NV-AR-SS10-CONVO25/edited/SPK04_shifted.seglst.json
+python drop_segments.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 \
+  --wav Workspace/NV-AR-SS10-CONVO25/edited/SPK04_muffled_free.wav
 
 # Then score with the kept seglst automatically:
 python dnsmos_calculation.py --conversation NV-AR-SS10-CONVO25 --channel SPK04 --source edited
