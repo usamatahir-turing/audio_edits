@@ -39,7 +39,7 @@ Common CLI flags across scripts:
 | `--conversation` | One conversation folder name |
 | `--channel` | One channel, e.g. `SPK02` |
 | `--wav` | Explicit input WAV path (mute / fix / drop / DNSMOS) |
-| `--seglst` | Explicit seglst path (mute / shift / drop) |
+| `--seglst` | Explicit seglst path (mute / shift / drop / DNSMOS) |
 
 ## Typical workflow
 
@@ -71,6 +71,7 @@ Prints **DNSMOS SIG** (personalized polyfit, speech-timeline mask, CUDA when ava
 
 - Seglst: `edited/<channel>_kept.seglst.json` if present, else
   `edited/<channel>_shifted.seglst.json`, else `original/<channel>.seglst.json`
+  (override with `--seglst PATH`)
 - Scoring window: speech intervals kept, non-speech zeroed (NSV-only rows dropped)
 - `--source edited` prefers, per channel:  
   `_dropped` → `_muffled_free` → `_noise_removed` → `_non_speech_muted` → plain `.wav`
@@ -80,6 +81,9 @@ python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02
 python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --source edited
 python dnsmos_calculation.py --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav
+python dnsmos_calculation.py \
+  --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav \
+  --seglst Workspace/NV-JA-SS08-CONVO24/edited/SPK02_shifted.seglst.json
 ```
 
 Example output:

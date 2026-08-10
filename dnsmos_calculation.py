@@ -7,8 +7,8 @@ Logic copied from transcription_model_research/audio_quality_pipeline:
   - Device: CUDA when available, else CPU
 
 Seglst annotations come from ``original/<channel>.seglst.json``, or from
-``edited/<channel>_kept.seglst.json`` when that file exists (after
-``drop_segments.py``). Edited WAV suffixes such as ``_dropped`` /
+``edited/<channel>_kept.seglst.json`` / ``*_shifted.seglst.json`` when present.
+Override with ``--seglst PATH``. Edited WAV suffixes such as ``_dropped`` /
 ``_muffled_free`` / ``_noise_removed`` / ``_non_speech_muted`` are stripped
 to resolve the channel stem.
 
@@ -20,6 +20,9 @@ Examples
     python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --source edited
     python dnsmos_calculation.py --conversation NV-JA-SS08-CONVO24 --channel SPK02 --source edited
     python dnsmos_calculation.py --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav
+    python dnsmos_calculation.py \\
+        --wav Workspace/NV-JA-SS08-CONVO24/edited/SPK02_muffled_free.wav \\
+        --seglst Workspace/NV-JA-SS08-CONVO24/edited/SPK02_shifted.seglst.json
 """
 
 from __future__ import annotations
@@ -418,8 +421,17 @@ def find_wavs(
     return wavs
 
 
-def seglst_path_for_wav(wav_path: Path) -> Path:
-    """Prefer edited kept/shifted seglst; else original seglst."""
+def seglst_path_for_wav(
+    wav_path: Path,
+    seglst: Path | None = None,
+) -> Path:
+    """Prefer explicit --seglst; else edited kept/shifted; else original."""
+    if seglst is not None:
+        path = seglst.resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"missing --seglst file: {path}")
+        return path
+
     stem = channel_stem_from_name(wav_path.name)
     conv_dir = wav_path.parent.parent
     for name in (f"{stem}_kept.seglst.json", f"{stem}_shifted.seglst.json"):
@@ -429,8 +441,8 @@ def seglst_path_for_wav(wav_path: Path) -> Path:
     return conv_dir / "original" / f"{stem}.seglst.json"
 
 
-def score_wav(wav_path: Path) -> float:
-    seglst_path = seglst_path_for_wav(wav_path)
+def score_wav(wav_path: Path, seglst: Path | None = None) -> float:
+    seglst_path = seglst_path_for_wav(wav_path, seglst=seglst)
     if seglst_path.is_file():
         win = extract_speech_timeline_audio(wav_path, seglst_path)
         if win["n_samples"] < 1600:
@@ -465,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         default="original",
         help=(
             "Which subfolder to read WAVs from when --wav is not set (default: original). "
-            "Seglst: edited/*_kept, else edited/*_shifted, else original/."
+            "Seglst when --seglst is not set: edited/*_kept, else edited/*_shifted, else original/."
         ),
     )
     parser.add_argument(
@@ -473,6 +485,15 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Explicit WAV path to score (overrides --source/--conversation/--channel)",
+    )
+    parser.add_argument(
+        "--seglst",
+        type=Path,
+        default=None,
+        help=(
+            "Explicit seglst for speech masking (default: edited/*_kept, else "
+            "*_shifted, else original/). Requires a single WAV."
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -482,6 +503,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     wav = args.wav.resolve() if args.wav is not None else None
+    seglst = args.seglst.resolve() if args.seglst is not None else None
     try:
         wavs = find_wavs(
             workspace, args.conversation, args.channel, args.source, wav=wav
@@ -493,6 +515,14 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: no wav files found", file=sys.stderr)
         return 1
 
+    if seglst is not None and len(wavs) > 1:
+        print(
+            "ERROR: --seglst requires a single WAV "
+            "(pass --wav, or --conversation and --channel)",
+            file=sys.stderr,
+        )
+        return 1
+
     # Warm session once so device is printed before scores
     get_session()
 
@@ -502,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             rel = wav_path
         try:
-            sig = score_wav(wav_path)
+            sig = score_wav(wav_path, seglst=seglst)
         except Exception as exc:  # noqa: BLE001
             print(f"{rel}  ERROR: {exc}", file=sys.stderr)
             continue
